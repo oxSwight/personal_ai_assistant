@@ -1,0 +1,35 @@
+# --- Secrets & credentials (NEVER commit these) ---
+.env
+token.json
+credentials.json
+client_secret*.json
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Local data (the idea ledger DB holds your ideas) ---
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# --- OS / IDE ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

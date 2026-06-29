@@ -1,0 +1,24 @@
+# --- Telegram bot framework (async, v3) ---
+aiogram>=3.13,<4
+
+# --- LLM agents (Anthropic Claude) ---
+anthropic>=0.40,<1
+
+# --- Voice transcription (OpenAI Whisper API) + embeddings (text-embedding-3-small) ---
+openai>=1.50,<2
+
+# --- Vector memory: SQLite vector search extension ---
+sqlite-vec>=0.1.6,<1
+
+# --- Google Drive / Docs (OAuth 2.0 installed-app flow) ---
+google-api-python-client>=2.140,<3
+google-auth>=2.34,<3
+google-auth-oauthlib>=1.2,<2
+google-auth-httplib2>=0.2,<0.3
+
+# --- Typed configuration ---
+pydantic>=2.9,<3
+pydantic-settings>=2.5,<3
+python-dotenv>=1.0,<2
+
+# Tip: once the bot runs, freeze exact versions with `pip freeze > requirements.lock`.

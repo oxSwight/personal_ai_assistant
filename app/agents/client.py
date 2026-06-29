@@ -1,20 +1,19 @@
 """Thin async wrapper around the Anthropic Messages API.
 
 Call shapes used by the pipeline:
-- complete_text(): free-form text answer (Optimist; the no-search Critic fallback).
+- complete_text(): free-form text answer (Optimist; the default/no-search Critic).
 - complete_tool(): forced tool use returning a validated dict (Secretary).
-- search_text(): free-form text with the native server-side web search tool, used
-  by the Critic (on a model that supports the dynamic-filtering variant). Web search
-  runs on Anthropic's side; we only own the `pause_turn` continuation loop and the
-  deterministic extraction of cited sources.
+- search_text(): free-form text with the native server-side web search tool, used by
+  the Critic on the /deep path. Web search runs on Anthropic's side; we only own the
+  `pause_turn` continuation loop and the deterministic extraction of cited sources.
 
-Prompt caching: the (static) system prompt — and, for tool calls, the tool
-definitions, which render before it — are marked with `cache_control`. The cache
-engages only above the model's minimum cacheable prefix; below that it is a silent,
-cost-free no-op.
+Per call, the model and max_tokens can be overridden (the Critic uses a costlier model
+and a tighter output cap than the default).
 
-Every call's token usage (input / output / cache_creation / cache_read) is captured
-so a run's true cost and cache savings can be logged — priced per call's model.
+Prompt caching: the static system prompt — and, for tool calls, the tool definitions
+that render before it — are marked with `cache_control`; it is a cost-free no-op below
+the model's minimum cacheable prefix. Every call's token + web-search usage is captured
+so a run's true cost and cache savings can be logged, priced per call's model.
 """
 
 from __future__ import annotations
@@ -44,9 +43,9 @@ def _extract_text(response: object) -> str:
 def _extract_sources(response: object) -> tuple[Source, ...]:
     """Collect web sources from in-text citation metadata, de-duplicated by URL.
 
-    Using citations (not the raw result list) means we only surface sources the
-    model actually cited, and the URLs come straight from the API — never retyped
-    by the model — so they cannot be hallucinated.
+    Using citations (not the raw result list) means we only surface sources the model
+    actually cited, and the URLs come straight from the API — never retyped — so they
+    cannot be hallucinated.
     """
     seen: set[str] = set()
     sources: list[Source] = []
@@ -77,20 +76,21 @@ def _log_search_errors(response: object, label: str) -> None:
 def _record(response: object, sink: RunUsage | None, label: str, model: str) -> None:
     usage = TokenUsage.from_response(getattr(response, "usage", None))
     logger.debug(
-        "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d",
+        "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d searches=%d",
         label,
         model,
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,
         usage.cache_read_input_tokens,
+        usage.web_search_requests,
     )
     if sink is not None:
         sink.record(label, usage, model)
 
 
 class AnthropicAgentClient:
-    """Shared Claude client for the agents (model can be overridden per call)."""
+    """Shared Claude client for the agents (model + max_tokens overridable per call)."""
 
     def __init__(
         self,
@@ -122,6 +122,7 @@ class AnthropicAgentClient:
         user: str,
         *,
         model: str | None = None,
+        max_tokens: int | None = None,
         temperature: float | None = None,
         usage: RunUsage | None = None,
         label: str = "agent",
@@ -130,7 +131,7 @@ class AnthropicAgentClient:
         active_model = model or self._model
         kwargs: dict = {
             "model": active_model,
-            "max_tokens": self._max_tokens,
+            "max_tokens": max_tokens or self._max_tokens,
             "system": self._system_param(system),
             "messages": [{"role": "user", "content": user}],
         }
@@ -151,6 +152,7 @@ class AnthropicAgentClient:
         tool_name: str,
         *,
         model: str | None = None,
+        max_tokens: int | None = None,
         temperature: float | None = None,
         usage: RunUsage | None = None,
         label: str = "agent",
@@ -163,7 +165,7 @@ class AnthropicAgentClient:
         active_model = model or self._model
         kwargs: dict = {
             "model": active_model,
-            "max_tokens": self._max_tokens,
+            "max_tokens": max_tokens or self._max_tokens,
             "system": self._system_param(system),
             "tools": [tool],
             "tool_choice": {"type": "tool", "name": tool_name},
@@ -190,6 +192,7 @@ class AnthropicAgentClient:
         model: str,
         tools: list[dict],
         max_continuations: int,
+        max_tokens: int | None = None,
         temperature: float | None = None,
         usage: RunUsage | None = None,
         label: str = "agent",
@@ -208,7 +211,7 @@ class AnthropicAgentClient:
         for _ in range(max(1, max_continuations)):
             kwargs: dict = {
                 "model": model,
-                "max_tokens": self._max_tokens,
+                "max_tokens": max_tokens or self._max_tokens,
                 "system": self._system_param(system),
                 "tools": tools,
                 "messages": messages,
@@ -236,13 +239,14 @@ class AnthropicAgentClient:
         if usage is not None:
             usage.record(label, accumulated, model)
         logger.debug(
-            "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d (web search)",
+            "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d searches=%d (web search)",
             label,
             model,
             accumulated.input_tokens,
             accumulated.output_tokens,
             accumulated.cache_creation_input_tokens,
             accumulated.cache_read_input_tokens,
+            accumulated.web_search_requests,
         )
         return text, _extract_sources(response)
 

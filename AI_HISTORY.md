@@ -3,6 +3,25 @@
 A running development log of significant changes, maintained as part of the
 workflow (newest first). Dates are absolute.
 
+## 2026-06-29 — Cost control: `/deep` tier + FinOps telemetry
+
+- A live test cost $0.23 (Sonnet Critic $0.19). The telemetry showed the driver was
+  ~12.7K **output** tokens at Sonnet's $15/MTok (caching had already absorbed the
+  input — 59% saved). Fix: make the premium path opt-in and cap output.
+- **Web search is now opt-in via `/deep`** (was default). Default path = Haiku, no
+  search (~$0.03). `/deep <idea>` runs immediately; `/deep` alone arms the next
+  message (so voice works). Arming is one-shot and is consumed even by an
+  empty/invalid idea, so a bad input never triggers a Sonnet call.
+- **Throttles:** `WEB_SEARCH_MAX_USES` 5 → 2; `CRITIC_MAX_TOKENS=2000` caps the
+  Critic's output (the dominant cost), via a new per-call max_tokens override.
+- **Telemetry win #1:** the web-search per-request fee (`WEB_SEARCH_COST_PER_REQUEST`,
+  $0.01) is now counted. It is a flat, run-level cost added equally to actual and
+  uncached baselines, so it never distorts `cache_saved`.
+- **FinOps extra:** the `/deep` reply shows the run's cost and search count.
+- Projected: default ~$0.03, `/deep` ~$0.10–0.14, blended (~85/15) ~$0.04–0.05.
+- Config: `CRITIC_MAX_TOKENS`, `WEB_SEARCH_COST_PER_REQUEST`, `WEB_SEARCH_MAX_USES`
+  default 2.
+
 ## 2026-06-29 — Pillar 1: web search for the Critic
 
 - The Critic now runs with native server-side web search to find real, current

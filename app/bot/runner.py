@@ -67,6 +67,8 @@ async def run() -> None:
         web_search_enabled=settings.web_search_enabled,
         web_search_max_uses=settings.web_search_max_uses,
         web_search_max_continuations=settings.web_search_max_continuations,
+        critic_max_tokens=settings.critic_max_tokens,
+        web_search_cost_per_request=settings.web_search_cost_per_request,
     )
 
     bot = Bot(

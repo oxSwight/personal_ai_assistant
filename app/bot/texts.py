@@ -16,6 +16,9 @@ START = (
     "I'll run it through a multi-agent evaluation "
     "(Optimist → Critic → Secretary), save a structured Google Doc, "
     "and reply with the link.\n\n"
+    "By default it's fast and cheap. For the heavy artillery:\n"
+    "• <code>/deep &lt;idea&gt;</code> (or just <code>/deep</code>, then your next "
+    "message) — premium eval with live web search for real competitors.\n\n"
     "I also remember your past ideas:\n"
     "• I warn you before re-evaluating a near-duplicate.\n"
     "• <code>/search &lt;query&gt;</code> — find past ideas by meaning.\n"
@@ -31,10 +34,19 @@ VOICE_TOO_LARGE = (
 TRANSCRIBING_VOICE = "\U0001f399 Transcribing your voice message…"
 CHECKING_MEMORY = "\U0001f50e Checking for similar past ideas…"
 
+# --- /deep (premium tier) ---
+DEEP_ARMED = (
+    "\U0001f52c Deep mode armed — send your idea (text or voice) and I'll run the "
+    "premium evaluation (a stronger Critic + live web search for real competitors)."
+)
+DEEP_DISABLED = "Deep mode is currently disabled."
+DEEP_RESET = "\n\n\U0001f52c Deep mode was reset — send /deep again when ready."
+
 PROGRESS_HEADER = "<b>Evaluating your idea…</b>"
 STEP_TRANSCRIBE = "Transcribing voice"
 STEP_OPTIMIST = "Optimist — expanding the idea"
-STEP_CRITIC = "Critic — researching & stress-testing"
+STEP_CRITIC = "Critic — stress-testing"
+STEP_CRITIC_DEEP = "Critic — researching & stress-testing"
 STEP_SECRETARY = "Secretary — synthesizing"
 STEP_DOC = "Creating Google Doc"
 
@@ -49,7 +61,12 @@ ERROR_DOC = (
 
 
 def result_message(
-    title: str, score: int, link: str, transcript: str | None = None
+    title: str,
+    score: int,
+    link: str,
+    transcript: str | None = None,
+    cost: float | None = None,
+    searches: int = 0,
 ) -> str:
     lines = [
         "✅ <b>Evaluation ready!</b>",
@@ -59,6 +76,11 @@ def result_message(
         "",
         f"\U0001f4c4 {tg_html.link('Open Google Doc', link)}",
     ]
+    if cost is not None:
+        lines += [
+            "",
+            f"\U0001f52c <i>Deep eval · {searches} web search(es) · ≈ ${cost:.4f}</i>",
+        ]
     if transcript:
         shown = transcript if len(transcript) <= 600 else transcript[:600] + "…"
         lines += ["", f"<i>Transcript:</i> {tg_html.quote(shown)}"]

@@ -61,8 +61,11 @@ class Settings(BaseSettings):
     # supports it (Sonnet 4.6). Optimist and Secretary stay on the default model.
     anthropic_critic_model: str = "claude-sonnet-4-6"
     web_search_enabled: bool = True
-    web_search_max_uses: int = Field(default=5, ge=1, le=20)
+    web_search_max_uses: int = Field(default=2, ge=1, le=20)
     web_search_max_continuations: int = Field(default=4, ge=1, le=10)
+    web_search_cost_per_request: float = Field(default=0.01, ge=0.0)
+    # Cap the Critic's output — the dominant cost on the deep path.
+    critic_max_tokens: int = Field(default=2000, ge=256, le=8192)
 
     # --- Semantic memory (RAG + idea ledger) ---
     embedding_model: str = "text-embedding-3-small"

@@ -1,13 +1,18 @@
 """Message & callback handlers.
 
-Flow per idea: (transcribe if voice) → embed → pre-flight duplicate check →
-[block & ask if near-duplicate] → debate pipeline → persist to the ledger →
-create Google Doc → reply with the link, with a live progress checklist.
+Two cost tiers:
+- Default (any text/voice idea): fast, cheap — Haiku throughout, no web search.
+- /deep: premium — Sonnet Critic + web search for real competitors. Triggered by
+  `/deep <idea>` (immediate) or `/deep` alone (arms the *next* message, so voice notes
+  work too). Arming is one-shot and is consumed even by an empty/invalid idea, so a
+  bad input never wastes a Sonnet call.
 
-The ledger is a *safety net*, never a gatekeeper: if the memory layer (embeddings
-or SQLite) fails, we log it and still evaluate + deliver the Doc. The broad
-`except Exception` blocks log full tracebacks and surface a message to the user —
-they convert failures into feedback, they never silence them.
+Flow per idea: (transcribe if voice) -> embed -> pre-flight duplicate check ->
+[block & ask if near-duplicate] -> debate pipeline (tier per `deep`) -> persist ->
+create Google Doc -> reply (with the run cost on the /deep path).
+
+The ledger is a safety net, never a gatekeeper; the broad `except Exception` blocks
+log full tracebacks and surface a message — they convert failures into feedback.
 """
 
 from __future__ import annotations
@@ -47,16 +52,26 @@ logger = logging.getLogger(__name__)
 
 router = Router(name="idea")
 
-_EVAL_STEPS: list[tuple[str, str]] = [
-    ("optimist", texts.STEP_OPTIMIST),
-    ("critic", texts.STEP_CRITIC),
-    ("secretary", texts.STEP_SECRETARY),
-    ("doc", texts.STEP_DOC),
-]
-
 
 class IdeaStates(StatesGroup):
     confirm_duplicate = State()
+
+
+def _eval_steps(deep: bool) -> list[tuple[str, str]]:
+    return [
+        ("optimist", texts.STEP_OPTIMIST),
+        ("critic", texts.STEP_CRITIC_DEEP if deep else texts.STEP_CRITIC),
+        ("secretary", texts.STEP_SECRETARY),
+        ("doc", texts.STEP_DOC),
+    ]
+
+
+async def _consume_deep(state: FSMContext) -> bool:
+    """Read (and clear) the one-shot deep-armed flag, dropping any stale state."""
+    data = await state.get_data()
+    deep = bool(data.get("deep_armed", False))
+    await state.clear()
+    return deep
 
 
 # --------------------------------------------------------------------------- #
@@ -72,12 +87,57 @@ async def cmd_help(message: Message) -> None:
     await message.answer(texts.HELP)
 
 
-@router.message(Command("retry"))
-async def cmd_retry(
-    message: Message, ledger: IdeaLedger, doc_store: GoogleDocStore
+@router.message(Command("deep"))
+async def cmd_deep(
+    message: Message,
+    bot: Bot,
+    state: FSMContext,
+    settings: Settings,
+    embedder: OpenAIEmbedder,
+    ledger: IdeaLedger,
+    pipeline: IdeaEvaluationPipeline,
+    doc_store: GoogleDocStore,
 ) -> None:
     if message.from_user is None:
         return
+    await state.clear()
+    if not settings.web_search_enabled:
+        await message.answer(texts.DEEP_DISABLED)
+        return
+
+    idea = (message.text or "").partition(" ")[2].strip()
+    if not idea:
+        # Arm deep mode for the next message (handles voice notes).
+        await state.update_data(deep_armed=True)
+        await message.answer(texts.DEEP_ARMED)
+        return
+
+    status_msg = await message.answer(texts.CHECKING_MEMORY)
+    await _gate_and_maybe_evaluate(
+        bot=bot,
+        state=state,
+        settings=settings,
+        embedder=embedder,
+        ledger=ledger,
+        pipeline=pipeline,
+        doc_store=doc_store,
+        chat_id=message.chat.id,
+        user_id=message.from_user.id,
+        idea=idea,
+        source="text",
+        transcript=None,
+        status_msg=status_msg,
+        deep=True,
+    )
+
+
+@router.message(Command("retry"))
+async def cmd_retry(
+    message: Message, state: FSMContext, ledger: IdeaLedger, doc_store: GoogleDocStore
+) -> None:
+    if message.from_user is None:
+        return
+    await state.clear()
     pending = await _ledger_try(
         ledger.pending_retries(message.from_user.id), "pending_retries"
     )
@@ -106,12 +166,14 @@ async def cmd_retry(
 @router.message(Command("search"))
 async def cmd_search(
     message: Message,
+    state: FSMContext,
     settings: Settings,
     embedder: OpenAIEmbedder,
     ledger: IdeaLedger,
 ) -> None:
     if message.from_user is None:
         return
+    await state.clear()
     query = (message.text or "").partition(" ")[2].strip()
     if not query:
         await message.answer(texts.SEARCH_USAGE)
@@ -147,16 +209,16 @@ async def handle_text(
     pipeline: IdeaEvaluationPipeline,
     doc_store: GoogleDocStore,
 ) -> None:
-    await state.clear()
     if message.from_user is None:
+        await state.clear()
         return
+    deep = await _consume_deep(state)  # consumed even if the idea turns out invalid
     idea = (message.text or "").strip()
     if not idea:
-        await message.answer(texts.EMPTY_TEXT)
+        await message.answer(texts.EMPTY_TEXT + (texts.DEEP_RESET if deep else ""))
         return
     if idea.startswith("/"):
-        # Unknown command — /start, /help, /retry, /search are handled above.
-        await message.answer(texts.UNSUPPORTED)
+        await message.answer(texts.UNSUPPORTED + (texts.DEEP_RESET if deep else ""))
         return
 
     status_msg = await message.answer(texts.CHECKING_MEMORY)
@@ -174,6 +236,7 @@ async def handle_text(
         source="text",
         transcript=None,
         status_msg=status_msg,
+        deep=deep,
     )
 
 
@@ -189,11 +252,12 @@ async def handle_voice(
     pipeline: IdeaEvaluationPipeline,
     doc_store: GoogleDocStore,
 ) -> None:
-    await state.clear()
     if message.from_user is None or message.voice is None:
+        await state.clear()
         return
+    deep = await _consume_deep(state)  # consumed before any paid work
     if message.voice.file_size and message.voice.file_size > settings.max_voice_bytes:
-        await message.answer(texts.VOICE_TOO_LARGE)
+        await message.answer(texts.VOICE_TOO_LARGE + (texts.DEEP_RESET if deep else ""))
         return
 
     status_msg = await message.answer(texts.TRANSCRIBING_VOICE)
@@ -225,6 +289,7 @@ async def handle_voice(
         source="voice",
         transcript=transcript,
         status_msg=status_msg,
+        deep=deep,
     )
 
 
@@ -253,8 +318,9 @@ async def cb_dup_proceed(
         if isinstance(callback.message, Message):
             await _safe_edit(callback.message, texts.DUP_EXPIRED)
         return
+    deep = bool(data.get("deep", False))
     reporter = ProgressReporter(
-        bot, callback.message.chat.id, _EVAL_STEPS, message_id=callback.message.message_id
+        bot, callback.message.chat.id, _eval_steps(deep), message_id=callback.message.message_id
     )
     await reporter.begin()
     await _evaluate_and_store(
@@ -267,6 +333,7 @@ async def cb_dup_proceed(
         ledger=ledger,
         pipeline=pipeline,
         doc_store=doc_store,
+        deep=deep,
     )
 
 
@@ -312,9 +379,8 @@ async def _gate_and_maybe_evaluate(
     source: str,
     transcript: str | None,
     status_msg: Message,
+    deep: bool,
 ) -> None:
-    # Embed for both dedup and storage. If embedding fails we degrade gracefully:
-    # skip dedup, and the idea is later stored without a vector.
     embedding = await _embed_or_none(embedder, idea)
 
     similar: list = []
@@ -332,6 +398,7 @@ async def _gate_and_maybe_evaluate(
             embedding=embedding,
             transcript=transcript or "",
             existing_link=top.doc_link or "",
+            deep=deep,
         )
         await _safe_edit(
             status_msg,
@@ -340,7 +407,7 @@ async def _gate_and_maybe_evaluate(
         )
         return
 
-    reporter = ProgressReporter(bot, chat_id, _EVAL_STEPS, message_id=status_msg.message_id)
+    reporter = ProgressReporter(bot, chat_id, _eval_steps(deep), message_id=status_msg.message_id)
     await reporter.begin()
     await _evaluate_and_store(
         idea=idea,
@@ -352,6 +419,7 @@ async def _gate_and_maybe_evaluate(
         ledger=ledger,
         pipeline=pipeline,
         doc_store=doc_store,
+        deep=deep,
     )
 
 
@@ -366,13 +434,14 @@ async def _evaluate_and_store(
     ledger: IdeaLedger,
     pipeline: IdeaEvaluationPipeline,
     doc_store: GoogleDocStore,
+    deep: bool,
 ) -> None:
     idea_id = await _ledger_try(
         ledger.add_idea(user_id, source, idea, embedding), "add_idea"
     )
 
     try:
-        result = await pipeline.run(idea, progress=reporter)
+        result = await pipeline.run(idea, progress=reporter, deep=deep)
     except AgentError as exc:
         logger.error("Agent pipeline failed: %s", exc)
         if idea_id is not None:
@@ -400,7 +469,6 @@ async def _evaluate_and_store(
         link = await doc_store.create_doc(result.evaluation.title, html_doc)
     except (DocCreationError, GoogleAuthError) as exc:
         logger.error("Doc creation failed: %s", exc)
-        # Leave the row at 'evaluated' so /retry can recover it for free.
         await reporter.fail(
             texts.ERROR_DOC_RETRYABLE if idea_id is not None else texts.ERROR_DOC
         )
@@ -416,14 +484,24 @@ async def _evaluate_and_store(
         await _ledger_try(ledger.mark_done(idea_id, link), "mark_done")
 
     logger.info(
-        "Idea stored: id=%s title=%r score=%d",
+        "Idea stored: id=%s deep=%s title=%r score=%d cost=$%.6f",
         idea_id,
+        deep,
         result.evaluation.title,
         result.evaluation.viability_score,
+        result.run_usage.cost(),
     )
+    # Cost is surfaced only on the premium (/deep) path.
+    cost = result.run_usage.cost() if deep else None
+    searches = result.run_usage.total.web_search_requests if deep else 0
     await reporter.complete(
         texts.result_message(
-            result.evaluation.title, result.evaluation.viability_score, link, transcript
+            result.evaluation.title,
+            result.evaluation.viability_score,
+            link,
+            transcript,
+            cost=cost,
+            searches=searches,
         )
     )
 

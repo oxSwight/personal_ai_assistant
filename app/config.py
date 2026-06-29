@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # claude-3-5-haiku was retired 2026-02-19; claude-haiku-4-5 is its replacement.
     anthropic_model: str = "claude-haiku-4-5"
     agent_max_tokens: int = Field(default=4096, ge=512, le=8192)
+    # Prompt caching (cache_control on system + tools). On Haiku 4.5 the cache only
+    # engages above a 4096-token prefix; below that it is a harmless no-op.
+    anthropic_cache_enabled: bool = True
 
     # --- Semantic memory (RAG + idea ledger) ---
     embedding_model: str = "text-embedding-3-small"

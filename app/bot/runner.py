@@ -59,6 +59,7 @@ async def run() -> None:
         settings.anthropic_api_key.get_secret_value(),
         settings.anthropic_model,
         settings.agent_max_tokens,
+        cache_enabled=settings.anthropic_cache_enabled,
     )
     pipeline = IdeaEvaluationPipeline(agent_client)
 

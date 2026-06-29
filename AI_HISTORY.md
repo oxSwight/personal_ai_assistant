@@ -3,6 +3,24 @@
 A running development log of significant changes, maintained as part of the
 workflow (newest first). Dates are absolute.
 
+## 2026-06-29 — Pillar 1: web search for the Critic
+
+- The Critic now runs with native server-side web search to find real, current
+  competitors and prior art, on `claude-sonnet-4-6` (the dynamic-filtering
+  `web_search_20260209` variant requires it; Optimist and Secretary stay on Haiku 4.5).
+- Per-agent model override added to the client; usage/cost telemetry now prices each
+  agent by its own model.
+- `search_text()` owns only the `pause_turn` continuation loop (web search runs
+  server-side). Sources are extracted deterministically from in-text citation
+  metadata (URLs come from the API, never retyped) and de-duplicated by URL.
+- Graceful degradation: if the search path fails, the run falls back to the no-search
+  Critic on the default model and the failure is logged with full traceback + context.
+- The Secretary gains a `competitors` field; the Doc gains "Competitive Landscape" and
+  "Sources" sections (localized, with escaped links). Both persist in the ledger, so
+  `/retry` rebuilds the Doc with competitors and links intact.
+- Config: `ANTHROPIC_CRITIC_MODEL`, `WEB_SEARCH_ENABLED`, `WEB_SEARCH_MAX_USES` (5),
+  `WEB_SEARCH_MAX_CONTINUATIONS`.
+
 ## 2026-06-29 — Prompt caching + token-cost telemetry
 
 **Goal:** reduce token spend on the three-agent pipeline without degrading quality.

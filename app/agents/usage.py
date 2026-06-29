@@ -2,7 +2,9 @@
 
 Captures per-call usage from the Anthropic response (including cache_creation /
 cache_read) and turns it into an estimated USD cost and cache savings, so each run
-can log exactly what it spent and what caching saved.
+can log exactly what it spent and what caching saved. Cost is computed per agent
+using that agent's own model — the Critic may run on a costlier model than the
+Optimist and Secretary.
 
 Pricing is USD per 1M tokens. Cache writes cost 1.25x the input rate (5-min TTL),
 cache reads cost 0.10x. Keep this table in sync with current API pricing.
@@ -109,24 +111,43 @@ class TokenUsage:
 
 
 @dataclass(slots=True)
-class RunUsage:
-    """Accumulates usage across the agents of a single pipeline run."""
-
+class AgentUsage:
+    usage: TokenUsage
     model: str
-    total: TokenUsage = field(default_factory=TokenUsage)
-    per_agent: dict[str, TokenUsage] = field(default_factory=dict)
 
-    def record(self, agent: str, usage: TokenUsage) -> None:
-        self.per_agent[agent] = usage
+
+@dataclass(slots=True)
+class RunUsage:
+    """Accumulates usage across the agents of a single pipeline run.
+
+    Each agent is priced with its own model, since the Critic may run on a
+    different (costlier) model than the Optimist and Secretary.
+    """
+
+    default_model: str
+    per_agent: dict[str, AgentUsage] = field(default_factory=dict)
+    total: TokenUsage = field(default_factory=TokenUsage)
+
+    def record(self, agent: str, usage: TokenUsage, model: str | None = None) -> None:
+        self.per_agent[agent] = AgentUsage(usage=usage, model=model or self.default_model)
         self.total = self.total + usage
 
+    def cost(self) -> float:
+        return sum(a.usage.cost(pricing_for(a.model)) for a in self.per_agent.values())
+
+    def uncached_cost(self) -> float:
+        return sum(
+            a.usage.uncached_cost(pricing_for(a.model)) for a in self.per_agent.values()
+        )
+
+    def savings(self) -> float:
+        return self.uncached_cost() - self.cost()
+
     def summary_line(self) -> str:
-        pricing = pricing_for(self.model)
         usage = self.total
         return (
             f"in={usage.input_tokens} out={usage.output_tokens} "
             f"cache_write={usage.cache_creation_input_tokens} "
             f"cache_read={usage.cache_read_input_tokens} "
-            f"| cost=${usage.cost(pricing):.6f} "
-            f"cache_saved=${usage.savings(pricing):.6f}"
+            f"| cost=${self.cost():.6f} cache_saved=${self.savings():.6f}"
         )

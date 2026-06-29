@@ -34,7 +34,7 @@ CHECKING_MEMORY = "\U0001f50e Checking for similar past ideas…"
 PROGRESS_HEADER = "<b>Evaluating your idea…</b>"
 STEP_TRANSCRIBE = "Transcribing voice"
 STEP_OPTIMIST = "Optimist — expanding the idea"
-STEP_CRITIC = "Critic — stress-testing"
+STEP_CRITIC = "Critic — researching & stress-testing"
 STEP_SECRETARY = "Secretary — synthesizing"
 STEP_DOC = "Creating Google Doc"
 

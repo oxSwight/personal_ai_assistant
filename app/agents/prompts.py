@@ -62,6 +62,10 @@ Rules:
 - Be specific and technical. "It won't scale" is banned unless you explain exactly \
 where, why, and how to fix it.
 - Lead with the most dangerous, idea-killing risks.
+- Use the web_search tool to ground your critique in reality: before claiming the \
+idea is novel or unserved, search for existing products, companies, or prior art, \
+and search for hard data when it sharpens a risk. Cite what you find so it can be \
+verified. If search is unavailable, reason from your own knowledge and say so.
 - CRITICAL: Respond in the SAME language as the idea. If the idea is in Russian, \
 write your entire answer in Russian.\
 """
@@ -91,6 +95,9 @@ and rare.
 - verdict: one decisive sentence — pursue, refine, or drop — plus the single most \
 important next move.
 - next_steps: 3-6 concrete actions.
+- competitors: existing products/companies the Critic flagged as competitors or \
+prior art — name plus one concrete line each, in the idea's language. Empty list \
+if the Critic found none.
 - language: the ISO 639-1 code of the idea's language (e.g. "ru", "en").
 
 CRITICAL: Every textual VALUE you pass to the tool MUST be written in the same \
@@ -161,6 +168,27 @@ SECRETARY_TOOL: dict = {
                 "description": "3-6 concrete next actions, in the idea's language.",
                 "items": {"type": "string"},
             },
+            "competitors": {
+                "type": "array",
+                "description": (
+                    "Existing products or companies the Critic identified as "
+                    "competitors or prior art. Empty list if none were found."
+                ),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Competitor or product name.",
+                        },
+                        "note": {
+                            "type": "string",
+                            "description": "One line on how it competes, in the idea's language.",
+                        },
+                    },
+                    "required": ["name", "note"],
+                },
+            },
         },
         "required": [
             "language",
@@ -173,9 +201,31 @@ SECRETARY_TOOL: dict = {
             "viability_score",
             "verdict",
             "next_steps",
+            "competitors",
         ],
     },
 }
+
+
+# --------------------------------------------------------------------------- #
+#  Agent 2 web search (native server-side tool)                               #
+# --------------------------------------------------------------------------- #
+WEB_SEARCH_TOOL_NAME = "web_search"
+
+
+def web_search_tool(max_uses: int) -> dict:
+    """Native server-side web search.
+
+    The `_20260209` dynamic-filtering variant requires a model that supports it
+    (e.g. Sonnet 4.6); `max_uses` caps the number of searches per run for cost
+    control. Do not also declare code_execution — dynamic filtering runs it under
+    the hood.
+    """
+    return {
+        "type": "web_search_20260209",
+        "name": WEB_SEARCH_TOOL_NAME,
+        "max_uses": max_uses,
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -61,7 +61,13 @@ async def run() -> None:
         settings.agent_max_tokens,
         cache_enabled=settings.anthropic_cache_enabled,
     )
-    pipeline = IdeaEvaluationPipeline(agent_client)
+    pipeline = IdeaEvaluationPipeline(
+        agent_client,
+        critic_model=settings.anthropic_critic_model,
+        web_search_enabled=settings.web_search_enabled,
+        web_search_max_uses=settings.web_search_max_uses,
+        web_search_max_continuations=settings.web_search_max_continuations,
+    )
 
     bot = Bot(
         token=settings.telegram_bot_token.get_secret_value(),

@@ -16,6 +16,22 @@ class Flaw:
 
 
 @dataclass(frozen=True, slots=True)
+class Competitor:
+    """An existing product/company the Critic identified, synthesized by the Secretary."""
+
+    name: str
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    """A web source the Critic cited (extracted deterministically from citations)."""
+
+    title: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
 class Evaluation:
     """The final, structured evaluation rendered into the Google Doc."""
 
@@ -29,14 +45,19 @@ class Evaluation:
     viability_score: int
     verdict: str
     next_steps: tuple[str, ...]
+    competitors: tuple[Competitor, ...]
+    sources: tuple[Source, ...]
     raw_idea: str
 
     @classmethod
-    def from_tool_input(cls, data: object, raw_idea: str) -> "Evaluation":
+    def from_tool_input(
+        cls, data: object, raw_idea: str, sources: tuple[Source, ...] = ()
+    ) -> "Evaluation":
         """Build (and validate) an Evaluation from the model's tool-call input.
 
-        Raises AgentError if the output is structurally unusable. Minor omissions
-        (e.g. an empty optional field) are tolerated rather than failing the run.
+        `sources` are supplied separately by the pipeline (derived from the Critic's
+        web-search citations), not by the Secretary — so URLs are never hallucinated.
+        Raises AgentError if the output is structurally unusable.
         """
         if not isinstance(data, dict):
             raise AgentError("Secretary returned a non-object tool input")
@@ -63,6 +84,17 @@ class Evaluation:
             mitigation_text = str(item.get("mitigation", "")).strip()
             if flaw_text and mitigation_text:
                 flaws.append(Flaw(flaw=flaw_text, mitigation=mitigation_text))
+
+        competitors: list[Competitor] = []
+        competitors_raw = data.get("competitors", [])
+        if isinstance(competitors_raw, list):
+            for item in competitors_raw:
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name", "")).strip()
+                note = str(item.get("note", "")).strip()
+                if name:
+                    competitors.append(Competitor(name=name, note=note))
 
         score_raw = data.get("viability_score")
         try:
@@ -92,6 +124,8 @@ class Evaluation:
             viability_score=score,
             verdict=text("verdict", required=False),
             next_steps=next_steps,
+            competitors=tuple(competitors),
+            sources=tuple(sources),
             raw_idea=raw_idea,
         )
 
@@ -108,11 +142,22 @@ class Evaluation:
             "viability_score": self.viability_score,
             "verdict": self.verdict,
             "next_steps": list(self.next_steps),
+            "competitors": [{"name": c.name, "note": c.note} for c in self.competitors],
+            "sources": [{"title": s.title, "url": s.url} for s in self.sources],
             "raw_idea": self.raw_idea,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Evaluation":
-        """Rebuild an Evaluation from a stored ledger record."""
+        """Rebuild an Evaluation from a stored ledger record (sources included)."""
         raw_idea = data.get("raw_idea", "") if isinstance(data, dict) else ""
-        return cls.from_tool_input(data, raw_idea=raw_idea)
+        sources_raw = data.get("sources", []) if isinstance(data, dict) else []
+        sources = tuple(
+            Source(
+                title=str(s.get("title", "")).strip() or str(s.get("url", "")).strip(),
+                url=str(s.get("url", "")).strip(),
+            )
+            for s in sources_raw
+            if isinstance(s, dict) and str(s.get("url", "")).strip()
+        )
+        return cls.from_tool_input(data, raw_idea=raw_idea, sources=sources)

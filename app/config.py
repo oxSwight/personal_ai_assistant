@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # Prompt caching (cache_control on system + tools). On Haiku 4.5 the cache only
     # engages above a 4096-token prefix; below that it is a harmless no-op.
     anthropic_cache_enabled: bool = True
+    # Critic web search: the dynamic-filtering web_search tool needs a model that
+    # supports it (Sonnet 4.6). Optimist and Secretary stay on the default model.
+    anthropic_critic_model: str = "claude-sonnet-4-6"
+    web_search_enabled: bool = True
+    web_search_max_uses: int = Field(default=5, ge=1, le=20)
+    web_search_max_continuations: int = Field(default=4, ge=1, le=10)
 
     # --- Semantic memory (RAG + idea ledger) ---
     embedding_model: str = "text-embedding-3-small"

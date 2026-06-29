@@ -1,20 +1,20 @@
 """Thin async wrapper around the Anthropic Messages API.
 
-Two call shapes used by the pipeline:
-- complete_text(): free-form text answer (Optimist, Critic).
+Call shapes used by the pipeline:
+- complete_text(): free-form text answer (Optimist; the no-search Critic fallback).
 - complete_tool(): forced tool use returning a validated dict (Secretary).
+- search_text(): free-form text with the native server-side web search tool, used
+  by the Critic (on a model that supports the dynamic-filtering variant). Web search
+  runs on Anthropic's side; we only own the `pause_turn` continuation loop and the
+  deterministic extraction of cited sources.
 
 Prompt caching: the (static) system prompt — and, for tool calls, the tool
-definitions, which render *before* the system block — are marked with
-`cache_control`, so Anthropic serves them from cache on repeated runs. The cache
-only *engages* once the cached prefix exceeds the model's minimum (4096 tokens on
-Haiku 4.5); below that it is a silent, cost-free no-op. This keeps the wiring
-correct and forward-compatible (it starts saving automatically once a cached
-prefix grows past the threshold) without padding prompts, which would cost more
-than it saves.
+definitions, which render before it — are marked with `cache_control`. The cache
+engages only above the model's minimum cacheable prefix; below that it is a silent,
+cost-free no-op.
 
-Every call's token usage (input / output / cache_creation / cache_read) is
-captured so a run's true cost and cache savings can be logged.
+Every call's token usage (input / output / cache_creation / cache_read) is captured
+so a run's true cost and cache savings can be logged — priced per call's model.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import logging
 
 from anthropic import AnthropicError, AsyncAnthropic
 
+from app.agents.models import Source
 from app.agents.usage import RunUsage, TokenUsage
 from app.errors import AgentError
 
@@ -40,22 +41,56 @@ def _extract_text(response: object) -> str:
     return text
 
 
-def _record_usage(response: object, sink: RunUsage | None, label: str) -> None:
+def _extract_sources(response: object) -> tuple[Source, ...]:
+    """Collect web sources from in-text citation metadata, de-duplicated by URL.
+
+    Using citations (not the raw result list) means we only surface sources the
+    model actually cited, and the URLs come straight from the API — never retyped
+    by the model — so they cannot be hallucinated.
+    """
+    seen: set[str] = set()
+    sources: list[Source] = []
+    for block in getattr(response, "content", None) or []:
+        if getattr(block, "type", None) != "text":
+            continue
+        for citation in getattr(block, "citations", None) or []:
+            url = (getattr(citation, "url", None) or "").strip()
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            title = (getattr(citation, "title", None) or url).strip()
+            sources.append(Source(title=title, url=url))
+    return tuple(sources)
+
+
+def _log_search_errors(response: object, label: str) -> None:
+    """Web search errors arrive as result blocks (HTTP 200), not exceptions — log them."""
+    for block in getattr(response, "content", None) or []:
+        if getattr(block, "type", None) != "web_search_tool_result":
+            continue
+        content = getattr(block, "content", None)
+        if not isinstance(content, list):  # success content is a list; error is an object
+            code = getattr(content, "error_code", None) or getattr(content, "type", "unknown")
+            logger.warning("agent=%s web_search returned an error: %s", label, code)
+
+
+def _record(response: object, sink: RunUsage | None, label: str, model: str) -> None:
     usage = TokenUsage.from_response(getattr(response, "usage", None))
     logger.debug(
-        "agent=%s tokens in=%d out=%d cache_write=%d cache_read=%d",
+        "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d",
         label,
+        model,
         usage.input_tokens,
         usage.output_tokens,
         usage.cache_creation_input_tokens,
         usage.cache_read_input_tokens,
     )
     if sink is not None:
-        sink.record(label, usage)
+        sink.record(label, usage, model)
 
 
 class AnthropicAgentClient:
-    """Shared Claude client for all three agents."""
+    """Shared Claude client for the agents (model can be overridden per call)."""
 
     def __init__(
         self,
@@ -86,13 +121,15 @@ class AnthropicAgentClient:
         system: str,
         user: str,
         *,
+        model: str | None = None,
         temperature: float | None = None,
         usage: RunUsage | None = None,
         label: str = "agent",
     ) -> str:
         """Return a free-form text completion."""
+        active_model = model or self._model
         kwargs: dict = {
-            "model": self._model,
+            "model": active_model,
             "max_tokens": self._max_tokens,
             "system": self._system_param(system),
             "messages": [{"role": "user", "content": user}],
@@ -103,7 +140,7 @@ class AnthropicAgentClient:
             response = await self._client.messages.create(**kwargs)
         except AnthropicError as exc:
             raise AgentError(f"Anthropic request failed: {exc}") from exc
-        _record_usage(response, usage, label)
+        _record(response, usage, label, active_model)
         return _extract_text(response)
 
     async def complete_tool(
@@ -113,6 +150,7 @@ class AnthropicAgentClient:
         tool: dict,
         tool_name: str,
         *,
+        model: str | None = None,
         temperature: float | None = None,
         usage: RunUsage | None = None,
         label: str = "agent",
@@ -122,8 +160,9 @@ class AnthropicAgentClient:
         The tool definitions render before the system block, so the `cache_control`
         marker on the system block caches the tools + system prefix together.
         """
+        active_model = model or self._model
         kwargs: dict = {
-            "model": self._model,
+            "model": active_model,
             "max_tokens": self._max_tokens,
             "system": self._system_param(system),
             "tools": [tool],
@@ -136,12 +175,76 @@ class AnthropicAgentClient:
             response = await self._client.messages.create(**kwargs)
         except AnthropicError as exc:
             raise AgentError(f"Anthropic tool request failed: {exc}") from exc
-        _record_usage(response, usage, label)
+        _record(response, usage, label, active_model)
 
         for block in getattr(response, "content", None) or []:
             if getattr(block, "type", None) == "tool_use" and block.name == tool_name:
                 return dict(block.input)
         raise AgentError(f"Model did not return the expected '{tool_name}' tool call")
+
+    async def search_text(
+        self,
+        system: str,
+        user: str,
+        *,
+        model: str,
+        tools: list[dict],
+        max_continuations: int,
+        temperature: float | None = None,
+        usage: RunUsage | None = None,
+        label: str = "agent",
+    ) -> tuple[str, tuple[Source, ...]]:
+        """Free-form completion with server-side web search.
+
+        Server tools run a server-side sampling loop; if it hits its internal cap the
+        response stops with `pause_turn` and we re-send to continue (no extra "continue"
+        message — the API resumes from the trailing server_tool_use). Returns the text
+        plus the de-duplicated sources cited in it.
+        """
+        messages: list[dict] = [{"role": "user", "content": user}]
+        accumulated = TokenUsage()
+        response: object | None = None
+
+        for _ in range(max(1, max_continuations)):
+            kwargs: dict = {
+                "model": model,
+                "max_tokens": self._max_tokens,
+                "system": self._system_param(system),
+                "tools": tools,
+                "messages": messages,
+            }
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            try:
+                response = await self._client.messages.create(**kwargs)
+            except AnthropicError as exc:
+                raise AgentError(f"Anthropic web-search request failed: {exc}") from exc
+
+            accumulated = accumulated + TokenUsage.from_response(
+                getattr(response, "usage", None)
+            )
+            if getattr(response, "stop_reason", None) == "pause_turn":
+                messages.append({"role": "assistant", "content": response.content})
+                continue
+            break
+
+        if response is None:
+            raise AgentError("Web-search loop produced no response")
+
+        _log_search_errors(response, label)
+        text = _extract_text(response)  # raises -> caller's graceful fallback handles it
+        if usage is not None:
+            usage.record(label, accumulated, model)
+        logger.debug(
+            "agent=%s model=%s tokens in=%d out=%d cache_write=%d cache_read=%d (web search)",
+            label,
+            model,
+            accumulated.input_tokens,
+            accumulated.output_tokens,
+            accumulated.cache_creation_input_tokens,
+            accumulated.cache_read_input_tokens,
+        )
+        return text, _extract_sources(response)
 
     async def aclose(self) -> None:
         await self._client.close()

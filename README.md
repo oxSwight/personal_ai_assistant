@@ -12,12 +12,12 @@ Telegram (text / voice)
   Whisper (voice → text)          ← OpenAI Whisper API
         │
         ▼
-  ┌──────────────────────────────────────────────┐
-  │  Multi-Agent Debate (Claude Haiku 4.5)        │
+  ┌────────────────────────────────────────────────┐
+  │  Multi-Agent Debate (Claude Haiku 4.5)         │
   │   1. Optimist   → audience, monetization, …    │
-  │   2. Radical Critic → flaws + a mitigation each │
-  │   3. Secretary  → structured synthesis + score  │
-  └──────────────────────────────────────────────┘
+  │   2. Radical Critic → flaws + a mitigation each│
+  │   3. Secretary  → structured synthesis + score │
+  └────────────────────────────────────────────────┘
         │
         ▼
   HTML → Google Doc (Drive import)  ← OAuth 2.0, owned by you
